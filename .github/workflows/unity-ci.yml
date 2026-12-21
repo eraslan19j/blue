@@ -67,7 +67,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Depoyu al
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
         with:
           # Sürümleme (Semantic) için tam geçmiş ve etiketler gerekir.
           fetch-depth: 0
