@@ -1,0 +1,57 @@
+# Unity üretilen klasörler
+[Ll]ibrary/
+[Tt]emp/
+[Oo]bj/
+[Bb]uild/
+[Bb]uilds/
+[Ll]ogs/
+[Uu]ser[Ss]ettings/
+[Mm]emoryCaptures/
+[Rr]ecordings/
+
+# IDE / editör
+.vs/
+.idea/
+.vscode/
+*.csproj
+*.unityproj
+*.sln
+*.suo
+*.user
+*.userprefs
+*.pidb
+*.booproj
+*.svd
+*.opendb
+*.VC.db
+
+# Derleme çıktıları
+*.apk
+*.aab
+*.unitypackage
+*.app
+*.exe
+*.x86_64
+crashlytics-build.properties
+sysinfo.txt
+*.log
+
+# Paket önbelleği
+.utmp/
+.packages/
+
+# Unity meta dosyaları: bu proje sahne/prefab/materyal yerine tamamen
+# kodla üretim yaptığı için GUID referansı yoktur; CI her açılışta yeniden
+# üretir. İleride asset/prefab eklerseniz bu satırı kaldırıp .meta'ları
+# commit edin (yoksa başka makinelerde referanslar kırılır).
+*.meta
+
+# BuildScript.PerformBuild derleme sırasında oluşturur, depoya girmez.
+/Assets/Main.unity
+
+# Unity lisans dosyaları asla commit edilmez (CI $RUNNER_TEMP'de üretir;
+# yerel testte kök dizine düşebilir).
+*.alf
+*.ulf
+error.html
+code.txt
