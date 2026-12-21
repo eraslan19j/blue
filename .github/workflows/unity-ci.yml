@@ -1,0 +1,177 @@
+name: Unity CI
+
+on:
+  push:
+    branches:
+      - main
+      - 'arena/**'
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      alf_only:
+        description: 'Sadece .alf aktivasyon dosyası üret ve yükle (derleme yapma)'
+        type: boolean
+        default: false
+  # Günlük çalışır: lisans modu "auto" ise her koşuda taze .ulf alınır,
+  # böylece kişisel lisans süresi dolmaz. Secret yoksa iş atlanır (yeşil).
+  schedule:
+    - cron: '0 4 * * *'
+
+jobs:
+  # Lisans secret'ları yoksa Unity işleri atlanır ve akış yine de yeşil kalır
+  # (GitHub, if ifadelerinde secret doğrudan kullanılamaz — mod çıktı olarak
+  # türetilir).
+  #
+  # Modlar:
+  #   alf-only → sadece .alf üret ([alf-test] push'u veya dispatch girişi)
+  #   ulf      → UNITY_LICENSE secret'ı var, doğrudan derle
+  #   serial   → UNITY_SERIAL (Pro/Plus), doğrudan derle
+  #   auto     → UNITY_EMAIL + UNITY_PASSWORD var: CI .alf üretir, .ulf alır
+  #   none     → secret yok, yeşil + yönlendirme notice'i
+  license-check:
+    name: Lisans kontrolü
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.check.outputs.mode }}
+    steps:
+      - name: Lisans modunu belirle
+        id: check
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          ALF_ONLY: ${{ (github.event_name == 'push' && contains(github.event.head_commit.message, '[alf-test]')) || inputs.alf_only == true }}
+        run: |
+          if [ "$ALF_ONLY" = "true" ]; then
+            echo "mode=alf-only" >> "$GITHUB_OUTPUT"
+            echo "::notice title=.alf testi::Aktivasyon dosyası (.alf) üretilecek; derleme yapılmayacak."
+          elif [ -n "$UNITY_LICENSE" ]; then
+            echo "mode=ulf" >> "$GITHUB_OUTPUT"
+            echo "UNITY_LICENSE secret'i bulundu - dogrudan derleme yapilacak."
+          elif [ -n "$UNITY_SERIAL" ] && [ -n "$UNITY_EMAIL" ] && [ -n "$UNITY_PASSWORD" ]; then
+            echo "mode=serial" >> "$GITHUB_OUTPUT"
+            echo "UNITY_SERIAL (Pro/Plus) bulundu - dogrudan derleme yapilacak."
+          elif [ -n "$UNITY_EMAIL" ] && [ -n "$UNITY_PASSWORD" ]; then
+            echo "mode=auto" >> "$GITHUB_OUTPUT"
+            echo "UNITY_EMAIL + UNITY_PASSWORD bulundu - CI .alf uretip otomatik lisans alacak."
+          else
+            echo "mode=none" >> "$GITHUB_OUTPUT"
+            echo "::notice title=Lisans secret'lari eksik::UNITY_EMAIL + UNITY_PASSWORD ekleyin; gerisini CI yapar (.alf uretir, lisans alir, WebGL derler). Adimlar icin README.md'ye bakin."
+          fi
+
+  webgl-build:
+    name: WebGL derleme
+    needs: license-check
+    if: needs.license-check.outputs.mode != 'none'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Depoyu al
+        uses: actions/checkout@v5
+        with:
+          # Sürümleme (Semantic) için tam geçmiş ve etiketler gerekir.
+          fetch-depth: 0
+
+      # GameCI docker imajı: unityci/editor:ubuntu-<surum>-<mod>-<imajSurumu>
+      # (unity-builder varsayilanlari: repository=unityci/editor, imajSurumu=3,
+      #  Linux oneki=ubuntu-, WebGL son eki=webgl, base mod=base).
+      # Lisans olmadan da -createManualActivationFile calisir; cikis kodu
+      # hatali olabilir, bu yüzden `|| true` + ardindan dosya dogrulamasi.
+      - name: Aktivasyon dosyasi (.alf) uret
+        if: needs.license-check.outputs.mode == 'auto' || needs.license-check.outputs.mode == 'alf-only'
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/activation"
+          echo "unityci/editor:ubuntu-6000.0.23f1-base-3 ile .alf uretiliyor..."
+          docker run --rm \
+            -v "$RUNNER_TEMP/activation:/alf" \
+            -w /alf \
+            unityci/editor:ubuntu-6000.0.23f1-base-3 \
+            unity-editor -quit -createManualActivationFile -logFile - || true
+          ls -la "$RUNNER_TEMP/activation" || true
+          ALF="$(ls "$RUNNER_TEMP/activation"/Unity_v*.alf 2>/dev/null | head -n1 || true)"
+          if [ -z "$ALF" ]; then
+            echo "::error title=.alf uretilemedi::Unity aktivasyon dosyasi olusmadi. Imaj etiketini veya unity-editor komutunu kontrol edin (unity-ci.yml)."
+            exit 1
+          fi
+          echo "Uretilen: $ALF"
+          echo "ALF_PATH=$ALF" >> "$GITHUB_ENV"
+
+      - name: Otomatik lisans al (.ulf)
+        if: needs.license-check.outputs.mode == 'auto'
+        env:
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+          UNITY_TOTP_KEY: ${{ secrets.UNITY_TOTP_KEY }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/activation"
+          # npm'deki yayin (0.3.9, 2024) Unity'nin yeni giris akisini icermiyor;
+          # guncel kod dogrudan depodan kurulur.
+          npm install -g github:game-ci/unity-license-activate
+          ARGS=()
+          if [ -n "${UNITY_TOTP_KEY:-}" ]; then
+            ARGS+=(--authenticator-key "$UNITY_TOTP_KEY")
+          fi
+          if ! unity-license-activate "$UNITY_EMAIL" "$UNITY_PASSWORD" "$(basename "$ALF_PATH")" "${ARGS[@]}"; then
+            echo "::error title=Otomatik lisans alinamadi::Unity girisi dogrulama (2FA/captcha) istemis olabilir. Secenekler: (1) UNITY_TOTP_KEY secret'i ekleyin, (2) README'deki manuel .ulf yoluna gecin - uretilen .alf artifact'te, (3) Unity hesabinda 2FA'yi kapatin."
+            exit 1
+          fi
+          ULF="$(ls Unity_v*.ulf 2>/dev/null | head -n1 || true)"
+          if [ -z "$ULF" ]; then
+            echo "::error title=.ulf indirilemedi::Aktivasyon sayfasi .ulf dondurmedi; hata durumunda upload edilen artifact icerigine bakin."
+            exit 1
+          fi
+          {
+            echo "UNITY_LICENSE<<UNITY_EOF"
+            cat "$ULF"
+            echo "UNITY_EOF"
+          } >> "$GITHUB_ENV"
+          echo "Otomatik lisans alindi: $(basename "$ULF")"
+
+      - name: Aktivasyon dosyalarini yukle (alf-only veya hata ayiklama)
+        if: needs.license-check.outputs.mode == 'alf-only' || failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unity-activation
+          path: ${{ runner.temp }}/activation/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Unity Library onbellegi
+        if: needs.license-check.outputs.mode == 'ulf' || needs.license-check.outputs.mode == 'serial' || needs.license-check.outputs.mode == 'auto'
+        uses: actions/cache@v4
+        with:
+          path: ${{ github.workspace }}/Library
+          key: Library-webgl-${{ hashFiles('Assets/**', 'Packages/**', 'ProjectSettings/**') }}
+          restore-keys: |
+            Library-webgl-
+
+      - name: WebGL derle (GameCI)
+        if: needs.license-check.outputs.mode == 'ulf' || needs.license-check.outputs.mode == 'serial' || needs.license-check.outputs.mode == 'auto'
+        uses: game-ci/unity-builder@v4
+        env:
+          # auto modda .ulf bu is akisinda uretilir ve GITHUB_ENV'e yazilir.
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE || env.UNITY_LICENSE }}
+          UNITY_SERIAL: ${{ secrets.UNITY_SERIAL }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          targetPlatform: WebGL
+          # ProjectSettings/ProjectVersion.txt icinden okunur (6000.0.23f1).
+          unityVersion: auto
+          projectPath: .
+          buildsPath: build
+          buildMethod: Blue.EditorTools.BuildScript.PerformBuild
+          allowDirtyBuild: true
+          # Unity 6+ /dev/shm 1 GiB siniri icin GameCI varsayilani (1025m)
+          # korunur; dockerShmSize'a dokunulmaz.
+
+      - name: WebGL ciktisini yukle
+        if: needs.license-check.outputs.mode == 'ulf' || needs.license-check.outputs.mode == 'serial' || needs.license-check.outputs.mode == 'auto'
+        uses: actions/upload-artifact@v4
+        with:
+          name: blue-webgl
+          path: build
+          if-no-files-found: error
+          retention-days: 14
